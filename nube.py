@@ -455,7 +455,7 @@ def revisar_pocas_unidades(info, articulos, avisadas):
                "Si lo quieres asegurar, compralo ya.", u, 4, "hourglass")
 
 
-LATIDO_CADA = 30 * 60   # aviso de "sigo vivo" (solo de dia)
+LATIDO_CADA = 60 * 60   # aviso de "sigo vivo" cada hora (solo de dia)
 
 
 def latido(info, articulos):
