@@ -38,6 +38,7 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           CODIGO_DESCUENTO: ${{ secrets.CODIGO_DESCUENTO }}
           CODIGO_RESPALDO: ${{ secrets.CODIGO_RESPALDO }}
+          CODIGO_EXTRA: ${{ secrets.CODIGO_EXTRA }}
           TWILIO_SID: ${{ secrets.TWILIO_SID }}
           TWILIO_TOKEN: ${{ secrets.TWILIO_TOKEN }}
           TWILIO_DESDE: ${{ secrets.TWILIO_DESDE }}

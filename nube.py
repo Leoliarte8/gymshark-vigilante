@@ -30,6 +30,7 @@ ARCHIVO_ESTADO = CARPETA / "estado.json"    # se guarda en cache entre ejecucion
 CANAL = os.environ.get("NTFY_TOPIC", "")
 CODIGO = os.environ.get("CODIGO_DESCUENTO", "").strip()
 RESPALDO = os.environ.get("CODIGO_RESPALDO", "").strip()
+EXTRA = os.environ.get("CODIGO_EXTRA", "").strip()   # codigo de promocion (se prueba primero)
 DURACION = int(os.environ.get("DURACION_SEGUNDOS", 5 * 3600 + 40 * 60))
 INTERVALO = 25
 MADRID = ZoneInfo("Europe/Madrid")
@@ -283,7 +284,8 @@ def elegir_codigo(sesion, cesta):
     """Prueba el codigo principal y, si no vale, el de respaldo.
     Devuelve (codigo, descripcion). El valor nunca se escribe en el registro."""
     dudoso = None
-    for codigo, nombre in ((CODIGO, "de estudiante"), (RESPALDO, "de respaldo")):
+    for codigo, nombre in ((EXTRA, "de promocion"), (CODIGO, "de estudiante"),
+                           (RESPALDO, "de respaldo")):
         if not codigo:
             continue
         pct = descuento_de(sesion, cesta, codigo)
@@ -377,7 +379,7 @@ def avisar_urgente(sesion, info, articulos, avisos, titulo, motivos, solo=None):
 
     # Aviso inmediato con el codigo principal (por si comprobarlo tarda), y luego
     # los repetidos ya con el codigo que de verdad funciona.
-    enviar_urgente(titulo, motivos + ". Pulsa para pagar.", enlace_pago(cesta, CODIGO or RESPALDO))
+    enviar_urgente(titulo, motivos + ". Pulsa para pagar.", enlace_pago(cesta, EXTRA or CODIGO or RESPALDO))
     codigo, codigo_txt, pct = elegir_codigo(sesion, cesta)
     obligatorio = "" if solo else precio_obligatorio(info, articulos, pct) + "\n"
     texto = (f"{motivos}.\n{precio_cesta(info, en_cesta, pct)}\n{obligatorio}"
