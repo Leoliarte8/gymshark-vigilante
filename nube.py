@@ -136,9 +136,16 @@ def canal_parar():
     return CANAL + "-parar"
 
 
+# Enlace de cesta -> pagina del producto (esa si la abre la app de Gymshark en el iPhone)
+APP_DE = {}
+
+
 def acciones_urgentes(url):
-    return [
-        {"action": "view", "label": "Abrir cesta", "url": url},
+    acciones = [{"action": "view", "label": "Abrir cesta (web)", "url": url}]
+    if APP_DE.get(url):
+        acciones.append({"action": "view", "label": "Abrir en la app Gymshark",
+                         "url": APP_DE[url]})
+    return acciones + [
         {"action": "view", "label": "Ya estoy despierto, parar",
          "url": f"https://ntfy.sh/{canal_parar()}/publish?message=parar", "clear": True},
     ]
@@ -379,12 +386,18 @@ def avisar_urgente(sesion, info, articulos, avisos, titulo, motivos, solo=None):
 
     # Aviso inmediato con el codigo principal (por si comprobarlo tarda), y luego
     # los repetidos ya con el codigo que de verdad funciona.
-    enviar_urgente(titulo, motivos + ". Pulsa para pagar.", enlace_pago(cesta, EXTRA or CODIGO or RESPALDO))
+    # Producto que ha vuelto (el del titulo) para abrirlo en la app de Gymshark
+    url_app = next((u for u, t in en_cesta if nombre_de(info, u, t) in titulo),
+                   en_cesta[0][0] if en_cesta else None)
+    primero = enlace_pago(cesta, EXTRA or CODIGO or RESPALDO)
+    APP_DE[primero] = url_app
+    enviar_urgente(titulo, motivos + ". Pulsa para pagar.", primero)
     codigo, codigo_txt, pct = elegir_codigo(sesion, cesta)
     obligatorio = "" if solo else precio_obligatorio(info, articulos, pct) + "\n"
     texto = (f"{motivos}.\n{precio_cesta(info, en_cesta, pct)}\n{obligatorio}"
              f"Cesta preparada {codigo_txt}:\n{lista}{faltan_txt}")
     log(f"*** {titulo} *** " + texto.replace("\n", " | "))
+    APP_DE[enlace_pago(cesta, codigo)] = url_app
     avisos.urgente(titulo, texto, enlace_pago(cesta, codigo))
 
 
