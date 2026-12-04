@@ -97,7 +97,7 @@ def stock_al_momento(sesion, handle, variantes):
     """La pagina de producto de Gymshark va por una cache de hasta 10 min. La tienda
     Shopify (la del pago) no tiene cache: de ahi saco si hay stock AHORA de verdad.
     Si falla, devuelve {} y se queda lo de la pagina."""
-    if not handle:
+    if not isinstance(handle, str) or not re.fullmatch(r"[a-z0-9-]{1,150}", handle):
         return {}
     try:
         r = sesion.get(f"https://eu.checkout.gymshark.com/products/{handle}.js", timeout=15)
