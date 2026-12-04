@@ -522,6 +522,122 @@ def latido(info, articulos):
            "https://github.com/Leoliarte8/gymshark-vigilante/actions", 1, "green_heart")
 
 
+# --- Novedades: avisa si aparece una compresiva nueva, algo de David Laid u Onyx ---
+COLECCIONES_NOVEDADES = ["collections/david-laid", "collections/onyx",
+                         "collections/compression-fit-shirts/mens",
+                         "collections/coming-soon", "collections/new-releases/mens"]
+NOVEDADES_CADA = 5 * 60
+PALABRAS_NOVEDAD = ("onyx", "compression", "david-laid", "david laid")
+
+
+def productos_coleccion(sesion, ruta):
+    """handle -> datos del producto, de una coleccion de la tienda de Espana."""
+    r = sesion.get(f"https://eu.gymshark.com/es-ES/{ruta}", timeout=25)
+    r.raise_for_status()
+    m = NEXT_DATA.search(r.text)
+    if not m:
+        raise ValueError("la coleccion no trae datos")
+    encontrados = {}
+
+    def recorrer(o):
+        if isinstance(o, dict):
+            if isinstance(o.get("handle"), str) and "title" in o and "availableSizes" in o:
+                encontrados[o["handle"]] = o
+            for v in o.values():
+                recorrer(v)
+        elif isinstance(o, list):
+            for v in o:
+                recorrer(v)
+
+    recorrer(json.loads(m.group(1)))
+    return encontrados
+
+
+def es_novedad_interesante(ruta, p):
+    if "david-laid" in ruta:
+        return True   # cualquier cosa nueva de David Laid
+    texto = f'{p.get("handle", "")} {p.get("title", "")} {p.get("fit", "")}'.lower()
+    return any(palabra in texto for palabra in PALABRAS_NOVEDAD)
+
+
+def fecha_lanzamiento(p):
+    for c in p.get("collections") or []:
+        if isinstance(c, str) and c.startswith("coming-soon:"):
+            try:
+                return datetime.fromisoformat(c.split(":", 1)[1].upper()).astimezone(MADRID)
+            except ValueError:
+                return None
+    return None
+
+
+def texto_novedad(p):
+    nombre = f'{p.get("title", "?")} {p.get("colour") or ""}'.strip()
+    tallas = {str(v.get("size", "")).lower(): v for v in p.get("availableSizes") or []}
+    xs = tallas.get("xs")
+    lineas = [nombre]
+    try:
+        lineas.append(f'Precio: {euros(float(p.get("price") or 0))}')
+    except (TypeError, ValueError):
+        pass
+    cuando = fecha_lanzamiento(p)
+    if cuando and cuando > ahora():
+        lineas.append(f"Sale a la venta: {cuando:%d/%m a las %H:%M}")
+    if xs is None:
+        lineas.append("No tiene talla XS")
+    else:
+        lineas.append("XS: " + ("HAY STOCK" if xs.get("inStock") else "sin stock todavia"))
+    lineas.append("Dime si la quieres vigilar como obligatoria.")
+    return nombre, xs, "\n".join(lineas)
+
+
+def revisar_novedades(sesion, vistas, pendientes):
+    """Mira las colecciones y avisa de lo nuevo que encaje. 'vistas' se rellena la
+    primera vez sin avisar (para no avisar de todo lo que ya existia)."""
+    primera = not vistas
+    for ruta in COLECCIONES_NOVEDADES:
+        try:
+            productos = productos_coleccion(sesion, ruta)
+        except Exception as e:
+            log(f"No pude mirar novedades en {ruta}: {type(e).__name__}")
+            continue
+        for handle, p in productos.items():
+            if handle in vistas:
+                continue
+            vistas.add(handle)
+            if primera or not es_novedad_interesante(ruta, p):
+                continue
+            if not re.fullmatch(r"[a-z0-9-]{1,150}", handle):
+                continue
+            pendientes.append(handle)
+            log(f"Novedad encontrada: {p.get('title')} {p.get('colour')}")
+    if primera:
+        log(f"Novedades: apuntados {len(vistas)} productos que ya existian.")
+
+
+def mandar_novedades(sesion, pendientes):
+    """Manda los avisos de novedades. De noche solo si ya se puede comprar en XS."""
+    for handle in list(pendientes):
+        url = f"https://eu.gymshark.com/es-ES/products/{handle}"
+        try:
+            r = sesion.get(url, timeout=20)
+            r.raise_for_status()
+            p = json.loads(NEXT_DATA.search(r.text).group(1))["props"]["pageProps"]["productData"]["product"]
+        except Exception as e:
+            log(f"No pude leer la novedad {handle}: {type(e).__name__}")
+            continue
+        nombre, xs, texto = texto_novedad(p)
+        vivo = stock_al_momento(sesion, handle, {"xs": xs["id"]}) if xs else {}
+        hay_xs = bool(xs) and vivo.get("xs", bool(xs.get("inStock")))
+        if hay_xs:
+            enviar_urgente(f"¡NUEVO y a la venta en XS! {nombre}", texto,
+                           enlace_pago([xs["id"]], CODIGO or RESPALDO))
+        elif es_de_noche():
+            continue   # se queda pendiente hasta la mañana
+        else:
+            enviar(f"🆕 Novedad Gymshark: {nombre}", texto, url, 4, "new")
+        pendientes.remove(handle)
+
+
 def main():
     sesion = requests.Session()
     sesion.headers.update({"User-Agent": UA, "Accept-Language": "es-ES,es;q=0.9"})
@@ -532,7 +648,10 @@ def main():
         pocas_avisadas = set(estado.get("pocas", []))
         log("Estado anterior recuperado.")
     except Exception:
-        anterior, ultimo_latido, pocas_avisadas = {}, 0, set()
+        estado, anterior, ultimo_latido, pocas_avisadas = {}, {}, 0, set()
+    novedades_vistas = set(estado.get("novedades_vistas", []))
+    novedades_pendientes = list(estado.get("novedades_pendientes", []))
+    proximas_novedades = 0
     avisos = Avisos()
     vigila_codigo = VigilaCodigo()
     fin = time.time() + DURACION
@@ -607,8 +726,17 @@ def main():
                 except Exception as e:
                     log(f"No pude mandar el aviso de 'sigo vivo': {type(e).__name__}")
             anterior = {u: info[u][2] for u in info}
+            if time.time() >= proximas_novedades:
+                proximas_novedades = time.time() + NOVEDADES_CADA
+                try:   # las novedades nunca deben parar la vigilancia
+                    revisar_novedades(sesion, novedades_vistas, novedades_pendientes)
+                    mandar_novedades(sesion, novedades_pendientes)
+                except Exception as e:
+                    log(f"Fallo mirando novedades: {type(e).__name__}")
             ARCHIVO_ESTADO.write_text(json.dumps({"stock": anterior, "latido": ultimo_latido,
-                                                  "pocas": sorted(pocas_avisadas)}),
+                                                  "pocas": sorted(pocas_avisadas),
+                                                  "novedades_vistas": sorted(novedades_vistas),
+                                                  "novedades_pendientes": novedades_pendientes}),
                                       encoding="utf-8")
 
         espera = time.time() + INTERVALO + random.uniform(0, 5)
