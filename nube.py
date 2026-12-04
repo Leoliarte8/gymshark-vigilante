@@ -93,14 +93,28 @@ def consultar(sesion, url):
     return p["title"], p["colour"], stock, variantes, precios, unidades
 
 
+_tienda_pausada_hasta = 0.0
+
+
 def stock_al_momento(sesion, handle, variantes):
     """La pagina de producto de Gymshark va por una cache de hasta 10 min. La tienda
     Shopify (la del pago) no tiene cache: de ahi saco si hay stock AHORA de verdad.
     Si falla, devuelve {} y se queda lo de la pagina."""
+    global _tienda_pausada_hasta
     if not isinstance(handle, str) or not re.fullmatch(r"[a-z0-9-]{1,150}", handle):
+        return {}
+    if time.time() < _tienda_pausada_hasta:   # nos han pedido frenar: tiro de la pagina
         return {}
     try:
         r = sesion.get(f"https://eu.checkout.gymshark.com/products/{handle}.js", timeout=15)
+        if r.status_code in (403, 429):
+            try:
+                espera = min(max(int(r.headers.get("Retry-After", "")), 30), 900)
+            except ValueError:
+                espera = 120
+            _tienda_pausada_hasta = time.time() + espera
+            log(f"La tienda pide frenar ({r.status_code}): {espera} s usando solo la pagina.")
+            return {}
         r.raise_for_status()
         disponible = {v["id"]: bool(v["available"]) for v in r.json()["variants"]}
         return {talla: disponible[vid] for talla, vid in variantes.items() if vid in disponible}
