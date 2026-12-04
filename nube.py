@@ -523,40 +523,46 @@ def latido(info, articulos):
 
 
 # --- Novedades: avisa si aparece una compresiva nueva, algo de David Laid u Onyx ---
-COLECCIONES_NOVEDADES = ["collections/david-laid", "collections/onyx",
-                         "collections/compression-fit-shirts/mens",
-                         "collections/coming-soon", "collections/new-releases/mens"]
+# Se lee de la tienda Shopify (la del pago), que no tiene cache: lo nuevo se ve al momento.
+COLECCIONES_NOVEDADES = ["david-laid", "onyx", "compression-fit-shirts", "coming-soon",
+                         "new-releases"]
 NOVEDADES_CADA = 5 * 60
+NOVEDADES_CADA_LANZAMIENTO = 30
+# Ventanas de lanzamiento (hora de Madrid) en las que se mira cada 30 s
+LANZAMIENTOS = [(datetime(2026, 12, 14, 19, 50, tzinfo=MADRID),
+                 datetime(2026, 12, 14, 20, 45, tzinfo=MADRID))]
 PALABRAS_NOVEDAD = ("onyx", "compression", "david-laid", "david laid")
 
 
-def productos_coleccion(sesion, ruta):
-    """handle -> datos del producto, de una coleccion de la tienda de Espana."""
-    r = sesion.get(f"https://eu.gymshark.com/es-ES/{ruta}", timeout=25)
-    r.raise_for_status()
-    m = NEXT_DATA.search(r.text)
-    if not m:
-        raise ValueError("la coleccion no trae datos")
+def en_lanzamiento():
+    return any(a <= ahora() <= b for a, b in LANZAMIENTOS)
+
+
+def productos_coleccion(sesion, coleccion):
+    """handle -> producto (formato Shopify) de una coleccion, todas sus paginas."""
     encontrados = {}
-
-    def recorrer(o):
-        if isinstance(o, dict):
-            if isinstance(o.get("handle"), str) and "title" in o and "availableSizes" in o:
-                encontrados[o["handle"]] = o
-            for v in o.values():
-                recorrer(v)
-        elif isinstance(o, list):
-            for v in o:
-                recorrer(v)
-
-    recorrer(json.loads(m.group(1)))
+    for pagina in range(1, 6):
+        r = sesion.get(f"https://eu.checkout.gymshark.com/collections/{coleccion}/products.json",
+                       params={"limit": 250, "page": pagina}, timeout=25)
+        r.raise_for_status()
+        productos = r.json().get("products", [])
+        for p in productos:
+            if isinstance(p.get("handle"), str):
+                encontrados[p["handle"]] = p
+        if len(productos) < 250:
+            break
     return encontrados
 
 
-def es_novedad_interesante(ruta, p):
-    if "david-laid" in ruta:
+def es_novedad_interesante(coleccion, p):
+    if str(p.get("product_type", "")).lower().startswith("womens"):
+        return False
+    if coleccion == "david-laid":
         return True   # cualquier cosa nueva de David Laid
-    texto = f'{p.get("handle", "")} {p.get("title", "")} {p.get("fit", "")}'.lower()
+    etiquetas = {str(t).lower() for t in p.get("tags") or []}
+    if "fit:compression fit" in etiquetas or "david-laid" in etiquetas:
+        return True
+    texto = f'{p.get("handle", "")} {p.get("title", "")}'.lower()
     return any(palabra in texto for palabra in PALABRAS_NOVEDAD)
 
 
@@ -599,6 +605,8 @@ def revisar_novedades(sesion, vistas, pendientes):
             productos = productos_coleccion(sesion, ruta)
         except Exception as e:
             log(f"No pude mirar novedades en {ruta}: {type(e).__name__}")
+            if primera:
+                return   # sin la lista completa no apunto nada (evita falsos avisos)
             continue
         for handle, p in productos.items():
             if handle in vistas:
@@ -609,7 +617,7 @@ def revisar_novedades(sesion, vistas, pendientes):
             if not re.fullmatch(r"[a-z0-9-]{1,150}", handle):
                 continue
             pendientes.append(handle)
-            log(f"Novedad encontrada: {p.get('title')} {p.get('colour')}")
+            log(f"Novedad encontrada: {p.get('title')} ({handle})")
     if primera:
         log(f"Novedades: apuntados {len(vistas)} productos que ya existian.")
 
@@ -649,7 +657,7 @@ def main():
         log("Estado anterior recuperado.")
     except Exception:
         estado, anterior, ultimo_latido, pocas_avisadas = {}, {}, 0, set()
-    novedades_vistas = set(estado.get("novedades_vistas", []))
+    novedades_vistas = set(estado.get("novedades_vistas2", []))
     novedades_pendientes = list(estado.get("novedades_pendientes", []))
     proximas_novedades = 0
     avisos = Avisos()
@@ -727,7 +735,8 @@ def main():
                     log(f"No pude mandar el aviso de 'sigo vivo': {type(e).__name__}")
             anterior = {u: info[u][2] for u in info}
             if time.time() >= proximas_novedades:
-                proximas_novedades = time.time() + NOVEDADES_CADA
+                proximas_novedades = time.time() + (NOVEDADES_CADA_LANZAMIENTO if en_lanzamiento()
+                                                    else NOVEDADES_CADA)
                 try:   # las novedades nunca deben parar la vigilancia
                     revisar_novedades(sesion, novedades_vistas, novedades_pendientes)
                     mandar_novedades(sesion, novedades_pendientes)
@@ -735,7 +744,7 @@ def main():
                     log(f"Fallo mirando novedades: {type(e).__name__}")
             ARCHIVO_ESTADO.write_text(json.dumps({"stock": anterior, "latido": ultimo_latido,
                                                   "pocas": sorted(pocas_avisadas),
-                                                  "novedades_vistas": sorted(novedades_vistas),
+                                                  "novedades_vistas2": sorted(novedades_vistas),
                                                   "novedades_pendientes": novedades_pendientes}),
                                       encoding="utf-8")
 
