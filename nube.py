@@ -32,7 +32,7 @@ CODIGO = os.environ.get("CODIGO_DESCUENTO", "").strip()
 RESPALDO = os.environ.get("CODIGO_RESPALDO", "").strip()
 EXTRA = os.environ.get("CODIGO_EXTRA", "").strip()   # codigo de promocion (se prueba primero)
 DURACION = int(os.environ.get("DURACION_SEGUNDOS", 5 * 3600 + 40 * 60))
-INTERVALO = 25
+INTERVALO = 15
 MADRID = ZoneInfo("Europe/Madrid")
 PAGO = "https://eu.checkout.gymshark.com/cart/"
 
@@ -89,7 +89,24 @@ def consultar(sesion, url):
     variantes = {v["size"].lower(): v["id"] for v in p["availableSizes"]}
     precios = {v["size"].lower(): _precio(v, p) for v in p["availableSizes"]}
     unidades = {v["size"].lower(): v.get("inventoryQuantity") for v in p["availableSizes"]}
+    stock.update(stock_al_momento(sesion, p.get("handle"), variantes))
     return p["title"], p["colour"], stock, variantes, precios, unidades
+
+
+def stock_al_momento(sesion, handle, variantes):
+    """La pagina de producto de Gymshark va por una cache de hasta 10 min. La tienda
+    Shopify (la del pago) no tiene cache: de ahi saco si hay stock AHORA de verdad.
+    Si falla, devuelve {} y se queda lo de la pagina."""
+    if not handle:
+        return {}
+    try:
+        r = sesion.get(f"https://eu.checkout.gymshark.com/products/{handle}.js", timeout=15)
+        r.raise_for_status()
+        disponible = {v["id"]: bool(v["available"]) for v in r.json()["variants"]}
+        return {talla: disponible[vid] for talla, vid in variantes.items() if vid in disponible}
+    except Exception as e:
+        log(f"No pude leer el stock al momento de {handle}: {type(e).__name__}")
+        return {}
 
 
 def _precio(v, p):
