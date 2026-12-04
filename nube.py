@@ -531,7 +531,7 @@ NOVEDADES_CADA_LANZAMIENTO = 30
 # Ventanas de lanzamiento (hora de Madrid) en las que se mira cada 30 s
 LANZAMIENTOS = [(datetime(2026, 12, 14, 19, 50, tzinfo=MADRID),
                  datetime(2026, 12, 14, 20, 45, tzinfo=MADRID))]
-PALABRAS_NOVEDAD = ("onyx", "compression", "david-laid", "david laid")
+PALABRAS_NOVEDAD = ("onyx", "compression", "david-laid", "david laid", "mock neck", "mock-neck")
 
 
 def en_lanzamiento():
@@ -602,7 +602,8 @@ def texto_novedad(p):
         lineas.append("No tiene talla XS")
     else:
         lineas.append("XS: " + ("HAY STOCK" if xs.get("inStock") else "sin stock todavia"))
-    lineas.append("Dime si la quieres vigilar como obligatoria.")
+    if xs is not None and not xs.get("inStock"):
+        lineas.append("Ya la vigilo en XS: si sale a la venta te aviso urgente con la cesta.")
     return nombre, xs, "\n".join(lineas)
 
 
@@ -633,8 +634,12 @@ def revisar_novedades(sesion, vistas, pendientes):
         log(f"Novedades: apuntados {len(vistas)} productos que ya existian.")
 
 
-def mandar_novedades(sesion, pendientes):
-    """Manda los avisos de novedades. De noche solo si ya se puede comprar en XS."""
+MAX_SEGUIDAS = 12
+
+
+def mandar_novedades(sesion, pendientes, seguidas):
+    """Manda los avisos de novedades. De noche solo si ya se puede comprar en XS.
+    Lo que aun no se vende en XS queda 'seguido' para avisar en cuanto salga."""
     for handle in list(pendientes):
         url = f"https://eu.gymshark.com/es-ES/products/{handle}"
         try:
@@ -650,11 +655,26 @@ def mandar_novedades(sesion, pendientes):
         if hay_xs:
             enviar_urgente(f"¡NUEVO y a la venta en XS! {nombre}", texto,
                            enlace_pago([xs["id"]], CODIGO or RESPALDO))
-        elif es_de_noche():
-            continue   # se queda pendiente hasta la mañana
-        else:
+        elif xs:
+            seguidas[handle] = {"xs": xs["id"], "nombre": nombre}
+            while len(seguidas) > MAX_SEGUIDAS:
+                seguidas.pop(next(iter(seguidas)))
+        if not hay_xs:
+            if es_de_noche():
+                continue   # el anuncio espera a la mañana (pero ya queda seguida)
             enviar(f"🆕 Novedad Gymshark: {nombre}", texto, url, 4, "new")
         pendientes.remove(handle)
+
+
+def vigilar_seguidas(sesion, seguidas):
+    """Novedades que aun no se vendian en XS: aviso urgente en cuanto salgan."""
+    for handle, d in list(seguidas.items()):
+        if stock_al_momento(sesion, handle, {"xs": d["xs"]}).get("xs"):
+            log(f"*** Novedad a la venta en XS: {d['nombre']} ***")
+            enviar_urgente(f"¡YA A LA VENTA en XS! {d['nombre']}",
+                           "La novedad que vigilaba ya se puede comprar. Pulsa para pagar.",
+                           enlace_pago([d["xs"]], CODIGO or RESPALDO))
+            del seguidas[handle]
 
 
 def main():
@@ -670,6 +690,7 @@ def main():
         estado, anterior, ultimo_latido, pocas_avisadas = {}, {}, 0, set()
     novedades_vistas = set(estado.get("novedades_vistas2", []))
     novedades_pendientes = list(estado.get("novedades_pendientes", []))
+    novedades_seguidas = dict(estado.get("novedades_seguidas", {}))
     proximas_novedades = 0
     avisos = Avisos()
     vigila_codigo = VigilaCodigo()
@@ -745,18 +766,23 @@ def main():
                 except Exception as e:
                     log(f"No pude mandar el aviso de 'sigo vivo': {type(e).__name__}")
             anterior = {u: info[u][2] for u in info}
+            try:
+                vigilar_seguidas(sesion, novedades_seguidas)
+            except Exception as e:
+                log(f"Fallo vigilando novedades seguidas: {type(e).__name__}")
             if time.time() >= proximas_novedades:
                 proximas_novedades = time.time() + (NOVEDADES_CADA_LANZAMIENTO if en_lanzamiento()
                                                     else NOVEDADES_CADA)
                 try:   # las novedades nunca deben parar la vigilancia
                     revisar_novedades(sesion, novedades_vistas, novedades_pendientes)
-                    mandar_novedades(sesion, novedades_pendientes)
+                    mandar_novedades(sesion, novedades_pendientes, novedades_seguidas)
                 except Exception as e:
                     log(f"Fallo mirando novedades: {type(e).__name__}")
             ARCHIVO_ESTADO.write_text(json.dumps({"stock": anterior, "latido": ultimo_latido,
                                                   "pocas": sorted(pocas_avisadas),
                                                   "novedades_vistas2": sorted(novedades_vistas),
-                                                  "novedades_pendientes": novedades_pendientes}),
+                                                  "novedades_pendientes": novedades_pendientes,
+                                                  "novedades_seguidas": novedades_seguidas}),
                                       encoding="utf-8")
 
         espera = time.time() + INTERVALO + random.uniform(0, 5)
