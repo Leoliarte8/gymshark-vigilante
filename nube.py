@@ -540,10 +540,20 @@ def en_lanzamiento():
 
 def productos_coleccion(sesion, coleccion):
     """handle -> producto (formato Shopify) de una coleccion, todas sus paginas."""
+    global _tienda_pausada_hasta
+    if time.time() < _tienda_pausada_hasta:
+        raise RuntimeError("la tienda pidio frenar")
     encontrados = {}
     for pagina in range(1, 6):
         r = sesion.get(f"https://eu.checkout.gymshark.com/collections/{coleccion}/products.json",
                        params={"limit": 250, "page": pagina}, timeout=25)
+        if r.status_code in (403, 429):
+            try:
+                espera = min(max(int(r.headers.get("Retry-After", "")), 30), 900)
+            except ValueError:
+                espera = 120
+            _tienda_pausada_hasta = time.time() + espera
+            raise RuntimeError(f"la tienda pide frenar ({r.status_code})")
         r.raise_for_status()
         productos = r.json().get("products", [])
         for p in productos:
@@ -597,17 +607,18 @@ def texto_novedad(p):
 
 
 def revisar_novedades(sesion, vistas, pendientes):
-    """Mira las colecciones y avisa de lo nuevo que encaje. 'vistas' se rellena la
-    primera vez sin avisar (para no avisar de todo lo que ya existia)."""
+    """Mira las colecciones y avisa de lo nuevo que encaje. La primera vez solo apunta
+    lo que ya existe (sin avisar), y solo si ha podido leer TODAS las colecciones."""
     primera = not vistas
+    leidos = []
     for ruta in COLECCIONES_NOVEDADES:
         try:
-            productos = productos_coleccion(sesion, ruta)
+            leidos.append((ruta, productos_coleccion(sesion, ruta)))
         except Exception as e:
             log(f"No pude mirar novedades en {ruta}: {type(e).__name__}")
             if primera:
                 return   # sin la lista completa no apunto nada (evita falsos avisos)
-            continue
+    for ruta, productos in leidos:
         for handle, p in productos.items():
             if handle in vistas:
                 continue
