@@ -32,7 +32,7 @@ CODIGO = os.environ.get("CODIGO_DESCUENTO", "").strip()
 RESPALDO = os.environ.get("CODIGO_RESPALDO", "").strip()
 EXTRA = os.environ.get("CODIGO_EXTRA", "").strip()   # codigo de promocion (se prueba primero)
 DURACION = int(os.environ.get("DURACION_SEGUNDOS", 5 * 3600 + 40 * 60))
-INTERVALO = 15
+INTERVALO = 4   # segundos entre rondas (la tienda sin cache aguanta ~1 consulta/s)
 MADRID = ZoneInfo("Europe/Madrid")
 PAGO = "https://eu.checkout.gymshark.com/cart/"
 
@@ -543,7 +543,7 @@ def main():
                            "Mientras dure, no puedo vigilar.",
                            "https://github.com/Leoliarte8/gymshark-vigilante/actions", 4, "warning")
             avisos.procesar()
-            time.sleep(1.5)
+            time.sleep(0.3)
 
         if all(u in info for u, _, _ in articulos):   # solo decide con datos completos
             # 1) Avisos urgentes: se manda solo el mas importante de los que salten.
@@ -597,10 +597,10 @@ def main():
                                                   "pocas": sorted(pocas_avisadas)}),
                                       encoding="utf-8")
 
-        espera = time.time() + INTERVALO + random.uniform(0, 8)
+        espera = time.time() + INTERVALO + random.uniform(0, 2)
         while time.time() < espera:
             avisos.procesar()
-            time.sleep(2)
+            time.sleep(0.5)
 
     while avisos.pendientes:     # termina de mandar los avisos repetidos
         avisos.procesar()
